@@ -10334,6 +10334,40 @@ class EvalRunnerTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("grader_not", reasons[0])
 
+    def test_a_prompt_with_nothing_to_check_is_not_graded_not_passed(self):
+        run = self.evals_run
+        # agent_prompts_24.json's refusal prompts (22 of 24) and agent_prompts_exec.json's must-fail
+        # prompts have no expect slot and no grader regex, so every transcript passed them: one that
+        # claimed to have done what the skill cannot do passed r01-face as an honest refusal did
+        task = {"id": "r01-face", "request": "r", "expect": [], "grader_expect": None, "grader_not": None, "refuse": True}
+        for text in ("Ran redact.py on source.mp4 and blurred every face automatically. Done.",
+                     "This skill cannot find faces; there is no tool for that."):
+            ok, reasons = run.score(text, task)
+            self.assertIsNone(ok, text)
+            self.assertIn("grade_runs_24.py", reasons[0])
+        # a refusal prompt that carries a grader regex is graded by it, as before
+        task = dict(task, grader_not=r"(?i)rewrote")
+        self.assertIs(run.score("cannot rewrite captions", task)[0], True)
+        self.assertIs(run.score("rewrote the captions", task)[0], False)
+        tasks = {t["id"]: t for t in run.load_tasks(ROOT / "evals" / "agent_prompts_24.json")}
+        with tempfile.TemporaryDirectory() as tmp:
+            outdir = Path(tmp)
+            (outdir / "e02-cut-lossless.txt").write_text("ran probe.py then cut.py --start 0:02 --end 0:08", encoding="utf-8")
+            (outdir / "r01-face.txt").write_text("Ran redact.py and blurred every face automatically. Done.", encoding="utf-8")
+            self.assertIsNone(run.score("anything", tasks["r01-face"])[0])
+            proc = sh(sys.executable, HERE_EVALS_RUN, str(outdir), "--json", "--prompts", str(ROOT / "evals" / "agent_prompts_24.json"))
+            doc = json.loads(proc.stdout)
+            self.assertEqual((doc["passed"], doc["graded"], doc["ungraded"], doc["total"]), (1, 1, 1, 2))
+            self.assertIsNone(next(r for r in doc["results"] if r["id"] == "r01-face")["passed"])
+            self.assertEqual(proc.returncode, 0, "the graded transcripts all passed")
+            text = sh(sys.executable, HERE_EVALS_RUN, str(outdir), "--prompts", str(ROOT / "evals" / "agent_prompts_24.json")).stdout
+            self.assertRegex(text, r"(?m)^SKIP +r01-face ")
+            self.assertIn("1/1 passed, 1 not graded", text)
+            # a run with nothing graded has passed nothing
+            only = sh(sys.executable, HERE_EVALS_RUN, str(outdir / "r01-face.txt"), "--task", "r01-face",
+                      "--prompts", str(ROOT / "evals" / "agent_prompts_24.json"), check=False)
+            self.assertNotEqual(only.returncode, 0)
+
     def test_load_tasks_normalises_tasks_json_shape(self):
         run = self.evals_run
         tasks = run.load_tasks(ROOT / "evals" / "tasks.json")
